@@ -56,6 +56,14 @@ export function evidenceIndex(db,raw) {
     .filter(row=>row.details.seq===seq);
   const acknowledgements=db.prepare('SELECT number,at,checksum,payload,proof FROM receipts WHERE assignment=? AND seq=? ORDER BY number')
     .all(assignment.code,seq).map(row=>({number:row.number,at:row.at,checksum:row.checksum,state:JSON.parse(row.payload).state}));
-  return {assignment:assignment.code,seq,packet:packet??null,events:history,acknowledgements,
+  const attributionRow=db.prepare('SELECT * FROM attributions WHERE assignment=? AND seq=?').get(assignment.code,seq);
+  return {assignment:assignment.code,seq,packet:packet??null,
+    attribution:attributionRow?{
+      state:attributionRow.state,reason:attributionRow.reason,mode:attributionRow.mode,
+      calibNumber:attributionRow.calib_number,rawStamp:attributionRow.raw_stamp,
+      attributedStamp:attributionRow.est_stamp,lo:attributionRow.lo,hi:attributionRow.hi,
+      offset:attributionRow.offset,bound:attributionRow.bound,updatedAt:attributionRow.updated_at,
+    }:null,
+    events:history,acknowledgements,
     evidence:history.length?digest(history):null};
 }

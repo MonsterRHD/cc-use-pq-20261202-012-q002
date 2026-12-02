@@ -36,14 +36,24 @@ export function authenticate(key, raw) {
   return { value, checksum: digest(raw) };
 }
 
-export function validateScope(assignment, value, at) {
+export function validateBinding(assignment, value) {
   if (assignment.code !== value.assignment || assignment.source !== value.source || assignment.epoch !== value.epoch) {
     fail('scope', '观测帧不属于该时段的采集端');
   }
-  if (value.seq > assignment.expected || value.stamp < assignment.starts || value.stamp >= assignment.ends ||
-      value.stamp > at) fail('time_scope', '观测帧超出已登记时段或范围');
+  if (value.seq > assignment.expected) fail('scope', '帧序号超出登记预期');
   const granted = JSON.parse(assignment.channels);
   if (value.readings.some(one => !granted.includes(one.channel))) fail('scope', '观测量不在登记范围');
+}
+
+export function validateTimeWindow(assignment, value, at) {
+  if (value.stamp < assignment.starts || value.stamp >= assignment.ends || value.stamp > at) {
+    fail('time_scope', '观测帧超出已登记时段或范围');
+  }
+}
+
+export function validateScope(assignment, value, at) {
+  validateBinding(assignment, value);
+  validateTimeWindow(assignment, value, at);
 }
 
 function signer(key) {

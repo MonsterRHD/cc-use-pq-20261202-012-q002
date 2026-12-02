@@ -95,7 +95,10 @@ export function status(db, raw) {
   const stored = db.prepare('SELECT seq,state FROM packets WHERE assignment=? ORDER BY seq').all(state.assignment);
   const seen = new Set(stored.map(one => one.seq));
   const missingSeq = Array.from({ length: expected }, (_, i) => i + 1).filter(i => !seen.has(i));
-  return { ...state, expected, missing: missingSeq, pending: stored.filter(one => one.state === 'waiting').map(one => one.seq) };
+  const timePending = db.prepare("SELECT count(*) AS count FROM attributions WHERE assignment=? AND state='pending'")
+    .get(raw.assignment).count;
+  return { ...state, expected, missing: missingSeq, pending: stored.filter(one => one.state === 'waiting').map(one => one.seq),
+    timePending };
 }
 
 export function history(db, raw) {

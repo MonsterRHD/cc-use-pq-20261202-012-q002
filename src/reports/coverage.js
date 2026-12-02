@@ -1,6 +1,7 @@
 import { record, id, integer, fail, digest } from '../contract.js';
 import * as plots from '../registry/plots.js';
 import { CHANNELS } from '../registry/schedule.js';
+import * as calibration from '../registry/calibration.js';
 
 export function scope(db, raw) {
   record(raw, ['plot', 'starts', 'ends']);
@@ -30,9 +31,14 @@ function summarizeChannel(records, channel, reasons) {
 
 export function sourceCoverage(db, entry, cut) {
   const channels = JSON.parse(entry.channels);
+  // 报告时间归属以校准解释后的 est_stamp 为准；待核帧不进入任何时段的读数统计，
+  // 原始 stamp 仍保存在 observations 与签章信封中可复查。
   const selected = db.prepare(`
-    SELECT o.* FROM observations o WHERE assignment=? AND stamp>=? AND stamp<?
-      ORDER BY seq,channel
+    SELECT o.channel AS channel, o.amount AS amount, o.quality AS quality
+    FROM observations o
+    JOIN attributions a ON a.assignment=o.assignment AND a.seq=o.seq
+    WHERE o.assignment=? AND a.state='attributed' AND a.est_stamp>=? AND a.est_stamp<?
+    ORDER BY o.seq,channel
   `).all(entry.code, cut.starts, cut.ends);
   const unresolved = db.prepare('SELECT number,seq,reason,state FROM anomalies WHERE assignment=? ORDER BY number')
     .all(entry.code);
@@ -45,13 +51,18 @@ export function sourceCoverage(db, entry, cut) {
     reasons.push('chain-conflict');
   }
   if (entry.status === 'open') reasons.push('not-sealed');
+  const evidence = db.prepare("SELECT seq,checksum FROM packets WHERE assignment=? AND state='accepted' ORDER BY seq")
+    .all(entry.code);
+  const snapshotFor = seq => calibration.rowSnapshot(
+    db.prepare('SELECT * FROM attributions WHERE assignment=? AND seq=?').get(entry.code, seq));
+  const time = calibration.timeSection(evidence.map(one => one.seq), snapshotFor);
+  if (time.counts.pending > 0) reasons.push('time-attribution-pending');
   for (const channel of channels) {
     if (selected.filter(one => one.channel === channel && one.quality === 'ok').length !== entry.expected) reasons.push('unusable-' + channel);
   }
-  const evidence = db.prepare("SELECT seq,checksum FROM packets WHERE assignment=? AND state='accepted' ORDER BY seq")
-    .all(entry.code);
   return { assignment: entry.code, source: entry.source, epoch: entry.epoch, expected: entry.expected,
     accepted: entry.high, state: entry.status, bounds: { starts: entry.starts, ends: entry.ends }, reasons,
+    time,
     channels: channels.map(channel => summarizeChannel(selected, channel, reasons)),
     evidence, anomalies: unresolved.map(one => ({ ...one })) };
 }

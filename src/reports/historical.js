@@ -2,6 +2,7 @@ import { record, id, integer, canonical, digest, fail } from '../contract.js';
 import { missing } from '../persistence/database.js';
 import { reconstructLane } from '../persistence/reconstruct.js';
 import { CHANNELS } from '../registry/schedule.js';
+import * as calibration from '../registry/calibration.js';
 
 function events(db, through, kinds) {
   const placeholders=kinds.map(()=>'?').join(',');
@@ -34,6 +35,13 @@ function evidenceFor(db, original, journal, cut) {
       anomalies.get(row.details.number).state='reviewed';
     }
   }
+  // 截至原报告截点的时间归属解释（同一帧最后一次 attribution-decided 为准）。
+  const decisions=new Map();
+  for (const row of journal) {
+    if (row.kind==='attribution-decided' && row.details.seq !== undefined) {
+      decisions.set(row.details.seq, calibration.snapshotFromRecord(row.details));
+    }
+  }
   const problems=[];
   if (original.expected!==state.high) problems.push('missing-packets');
   if (original.starts<cut.starts || original.ends>cut.ends) problems.push('partial-assignment');
@@ -50,10 +58,15 @@ function evidenceFor(db, original, journal, cut) {
     }
     const value=JSON.parse(persisted.envelope).value;
     sourceEvidence.push({seq,checksum:persisted.checksum});
-    if (value.stamp>=cut.starts && value.stamp<cut.ends) {
+    const snap=decisions.get(seq);
+    const attributed = snap ? snap.state==='attributed' : true;
+    const when = snap ? snap.estStamp : value.stamp;
+    if (attributed && when>=cut.starts && when<cut.ends) {
       for (const reading of value.readings) material.push({channel:reading.channel,amount:reading.value,quality:reading.quality});
     }
   }
+  const time = calibration.timeSection(state.accepted, seq => decisions.get(seq) ?? null);
+  if (time.counts.pending > 0) problems.push('time-attribution-pending');
   for (const channel of original.channels) {
     if (material.filter(one=>one.channel===channel&&one.quality==='ok').length!==original.expected) {
       problems.push('unusable-'+channel);
@@ -62,6 +75,7 @@ function evidenceFor(db, original, journal, cut) {
   return {
     assignment:original.assignment, source:original.source, epoch:original.epoch, expected:original.expected,
     accepted:state.high, state:state.status, bounds:{starts:original.starts,ends:original.ends}, reasons:problems,
+    time,
     channels:original.channels.map(channel=>channelView(material,channel,problems)),
     evidence:sourceEvidence, anomalies:signals
   };
@@ -69,7 +83,7 @@ function evidenceFor(db, original, journal, cut) {
 
 export function reconstruct(db, through, cut) {
   const recorded=events(db,through,['assignment-opened','packet-stored','packet-accepted','anomaly-opened',
-    'anomaly-reviewed','lane-sealed']);
+    'anomaly-reviewed','lane-sealed','attribution-decided']);
   const byAssignment=new Map();
   for (const row of recorded) {
     if (!byAssignment.has(row.subject)) byAssignment.set(row.subject,[]);

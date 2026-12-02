@@ -53,6 +53,24 @@ CREATE TABLE reports (
   ends INTEGER NOT NULL, revision INTEGER NOT NULL, summary TEXT NOT NULL, checksum TEXT NOT NULL,
   created INTEGER NOT NULL, status TEXT NOT NULL, prior INTEGER REFERENCES reports(number)
 );
+CREATE TABLE calibrations (
+  number INTEGER PRIMARY KEY, source TEXT NOT NULL REFERENCES sources(code), epoch INTEGER NOT NULL,
+  starts INTEGER NOT NULL, ends INTEGER NOT NULL, offset INTEGER NOT NULL, bound INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'confirmed', note TEXT, created INTEGER NOT NULL, confirmed_at INTEGER,
+  corrects INTEGER REFERENCES calibrations(number), digest TEXT NOT NULL,
+  UNIQUE(source,epoch,starts,ends,offset,bound)
+);
+CREATE TABLE attributions (
+  assignment TEXT NOT NULL REFERENCES assignments(code), seq INTEGER NOT NULL,
+  source TEXT NOT NULL, epoch INTEGER NOT NULL, raw_stamp INTEGER NOT NULL,
+  mode TEXT NOT NULL, state TEXT NOT NULL, reason TEXT,
+  calib_number INTEGER REFERENCES calibrations(number),
+  calib_starts INTEGER, calib_ends INTEGER, offset INTEGER, bound INTEGER,
+  est_stamp INTEGER NOT NULL, lo INTEGER NOT NULL, hi INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL, journal_number INTEGER,
+  PRIMARY KEY(assignment,seq),
+  FOREIGN KEY(assignment,seq) REFERENCES packets(assignment,seq)
+);
 CREATE TABLE journal (
   number INTEGER PRIMARY KEY, at INTEGER NOT NULL, kind TEXT NOT NULL, subject TEXT NOT NULL,
   details TEXT NOT NULL, previous TEXT NOT NULL, signature TEXT NOT NULL
@@ -64,4 +82,7 @@ CREATE INDEX source_epoch ON assignments(source,epoch,starts);
 CREATE INDEX observation_time ON observations(assignment,stamp);
 CREATE INDEX report_plot ON reports(plot,starts,ends,revision);
 CREATE INDEX anomaly_state ON anomalies(state,number);
+CREATE INDEX calibration_source ON calibrations(source,epoch,status,starts);
+CREATE INDEX attribution_state ON attributions(state,reason);
+CREATE INDEX attribution_target ON attributions(assignment,state);
 `;

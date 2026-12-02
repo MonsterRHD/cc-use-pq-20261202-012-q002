@@ -21,6 +21,9 @@ const HELP = `fieldwatch-ledger
   outbox <目录> <配置JSON> report
   outbox <目录> <配置JSON> send <端口> [数量]
 需要规范 JSON 文件，可使用 API 或 canonical 函数生成。
+时钟校准动作：add-calibration / confirm-calibration / correct-calibration /
+  reprocess-attributions / calibrations / calibration / attributions /
+  pending-attributions / calibration-impact（均经 operate 办理）。
 `;
 
 function key(path) {

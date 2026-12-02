@@ -1,6 +1,7 @@
 import { canonical, digest, fail, record, id, integer } from '../contract.js';
 import * as schedule from '../registry/schedule.js';
 import * as sources from '../registry/sources.js';
+import * as calibration from '../registry/calibration.js';
 import * as wire from './wire.js';
 import * as queue from './queue.js';
 
@@ -22,11 +23,17 @@ export function accept(db, at, raw, journal) {
   if (unverified.source !== assignment.source || unverified.epoch !== assignment.epoch) fail('scope', '身份与时段不符');
   const key = sources.material(db, assignment.source, assignment.epoch);
   const { value, checksum } = wire.authenticate(key.secret, raw);
-  wire.validateScope(assignment, value, at);
+  wire.validateBinding(assignment, value);
+  // 时间归属门：无校准登记时保持旧的来源时钟窗口校验；校准可解释边缘偏差，
+  // 无法确定归属的真实帧仍作为链路事实收下，归属进入待核。
+  const attribution = calibration.gate(db, assignment, value, at);
   const prior = db.prepare('SELECT checksum,state FROM packets WHERE assignment=? AND seq=?').get(assignment.code, value.seq);
   const reason = schedule.active(assignment, at);
   if (reason && prior?.checksum !== checksum) fail('intake_closed', '观测接收权限已结束');
   const outcome = queue.enqueue(db, at, value, raw, checksum, journal);
+  if (!outcome.duplicate && outcome.state !== 'conflict') {
+    calibration.saveDecision(db, at, attribution, journal, 'receive');
+  }
   const progressed = outcome.state === 'conflict' ? [] : queue.drain(db, at, assignment.code, journal);
   const lane = queue.lane(db, assignment.code);
   const final = db.prepare('SELECT state FROM packets WHERE assignment=? AND seq=?').get(assignment.code, value.seq);

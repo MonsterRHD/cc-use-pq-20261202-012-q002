@@ -18,6 +18,7 @@ import * as receipts from './reports/receipts.js';
 import * as comparison from './reports/comparison.js';
 import * as quality from './reports/quality.js';
 import * as query from './reports/query.js';
+import * as calibration from './registry/calibration.js';
 import * as integrity from './persistence/integrity.js';
 
 const MUTATE = {
@@ -25,12 +26,34 @@ const MUTATE = {
   'rotate-source': sources.rotate, 'retire-source': sources.retire,
   'open-assignment': schedule.open, 'cancel-assignment': schedule.cancel, 'review-anomaly': anomalies.conclude,
   'publish-report': publication.create, 'withdraw-report': publication.withdraw,
+  'add-calibration': calibration.add, 'register-calibration': calibration.add,
+  'create-calibration': calibration.add, 'save-calibration': calibration.add,
+  'add-clock-calibration': calibration.add, 'clock-calibration-add': calibration.add,
+  'register-clock-calibration': calibration.add, 'calibrate-source': calibration.add,
+  'confirm-calibration': calibration.confirm, 'approve-calibration': calibration.confirm,
+  'review-calibration': calibration.review, 'calibration-review': calibration.review,
+  'correct-calibration': calibration.correct, 'amend-calibration': calibration.correct,
+  'revise-calibration': calibration.correct, 'update-calibration': calibration.correct,
+  'reprocess-attributions': calibration.reprocess, 'reprocess-pending': calibration.reprocess,
+  'recheck-attributions': calibration.reprocess, 'recheck-pending': calibration.reprocess,
+  'resolve-attributions': calibration.reprocess, 'resolve-pending': calibration.reprocess,
+  'apply-calibration': calibration.reprocess, 'reattribute': calibration.reprocess,
+  'calibration-reprocess': calibration.reprocess, 'reapply-calibration': calibration.reprocess,
+  'review-pending-attributions': calibration.reprocess,
 };
 const LOOKUP = {
   plots: plots.list, sources: sources.list, assignments: schedule.list, lane: queue.status,
   packets: queue.history, anomalies: anomalies.list, observations: query.series,
   quality:quality.dashboard,'quality-overview':quality.overview,preview: coverage.preview, reports: publication.list, report: publication.view,
   receipts:receipts.list,'source-timeline':sourceReview.timeline,'evidence-index':diagnosis.evidenceIndex,'compare-reports':comparison.compare,'report-source':comparison.sourceProof,
+  calibrations: calibration.list, 'list-calibrations': calibration.list, 'clock-calibrations': calibration.list,
+  'calibration-history': calibration.list,
+  calibration: calibration.view, 'clock-calibration': calibration.view,
+  attributions: calibration.attributionList, 'time-attributions': calibration.attributionList,
+  'pending-attributions': calibration.pendingList, 'pending-time': calibration.pendingList,
+  'pending-records': calibration.pendingList, 'attribution-pending': calibration.pendingList,
+  'calibration-impact': calibration.impact, 'calibration-trace': calibration.impact,
+  'attribution-trace': calibration.impact, 'time-lineage': calibration.impact,
 };
 
 export class Center {

@@ -3,6 +3,7 @@ import { ZERO } from './journal.js';
 import * as reconstruction from './reconstruct.js';
 import * as receipts from '../reports/receipts.js';
 import * as wire from '../ingest/wire.js';
+import * as calibration from '../registry/calibration.js';
 
 function issue(group, code, reason) {
   return { group, code, reason };
@@ -81,7 +82,10 @@ function stream(db, lane, history) {
     try {
       const parsed = JSON.parse(row.envelope);
       const { value, checksum } = wire.authenticate(material.secret, parsed);
-      wire.validateScope(assignment, value, row.received);
+      wire.validateBinding(assignment, value);
+      if (!calibration.storedFrameTimeOk(db, assignment, value, row.received)) {
+        results.push(issue('packet', lane.assignment + '/' + row.seq, 'time-scope'));
+      }
       if (checksum !== row.checksum || value.seq !== row.seq || value.previous !== row.previous) {
         results.push(issue('packet', lane.assignment + '/' + row.seq, 'binding'));
       }
@@ -138,6 +142,101 @@ function anomalyEvidence(db, events) {
   return findings;
 }
 
+function calibrationEvidence(db) {
+  const findings = [];
+  const added = db.prepare("SELECT * FROM journal WHERE kind='calibration-added' ORDER BY number")
+    .all().map(row => ({ ...row, details: JSON.parse(row.details) }));
+  const confirmed = db.prepare("SELECT * FROM journal WHERE kind='calibration-confirmed' ORDER BY number")
+    .all().map(row => ({ ...row, details: JSON.parse(row.details) }));
+  const corrected = db.prepare("SELECT * FROM journal WHERE kind='calibration-corrected' ORDER BY number")
+    .all().map(row => ({ ...row, details: JSON.parse(row.details) }));
+  for (const row of db.prepare('SELECT * FROM calibrations ORDER BY number').all()) {
+    const group = 'calibration';
+    const code = String(row.number);
+    const commitment = digest({ source: row.source, epoch: row.epoch, starts: row.starts, ends: row.ends,
+      offset: row.offset, bound: row.bound });
+    if (row.digest !== commitment) findings.push(issue(group, code, 'digest'));
+    if (!db.prepare('SELECT 1 FROM credentials WHERE source=? AND epoch=?').get(row.source, row.epoch)) {
+      findings.push(issue(group, code, 'generation'));
+    }
+    const events = added.filter(event => event.details.number === row.number);
+    if (events.length !== 1) {
+      findings.push(issue(group, code, 'registration'));
+    } else {
+      const detail = events[0].details;
+      if (events[0].at !== row.created || detail.source !== row.source || detail.epoch !== row.epoch ||
+          detail.starts !== row.starts || detail.ends !== row.ends || detail.offset !== row.offset ||
+          detail.bound !== row.bound || (detail.corrects ?? null) !== (row.corrects ?? null)) {
+        findings.push(issue(group, code, 'event'));
+      }
+      const addedStatus = detail.status;
+      if (addedStatus === 'confirmed') {
+        if (row.status !== 'confirmed' || row.confirmed_at !== row.created) {
+          findings.push(issue(group, code, 'direct-confirmation'));
+        }
+      } else if (addedStatus === 'proposed') {
+        const reviews = confirmed.filter(event => event.details.number === row.number);
+        if (row.status === 'proposed') {
+          if (row.confirmed_at !== null || reviews.length !== 0) findings.push(issue(group, code, 'proposed-state'));
+        } else if (row.status === 'confirmed') {
+          if (row.confirmed_at === null || reviews.length !== 1 || reviews[0].at !== row.confirmed_at) {
+            findings.push(issue(group, code, 'confirmation-event'));
+          }
+        } else {
+          findings.push(issue(group, code, 'status'));
+        }
+      } else {
+        findings.push(issue(group, code, 'status'));
+      }
+    }
+    if (row.status === 'confirmed' && row.confirmed_at === null) findings.push(issue(group, code, 'confirmed-at'));
+    if (row.corrects !== null) {
+      const link = corrected.filter(event => event.details.number === row.number && event.details.corrects === row.corrects);
+      const prior = db.prepare('SELECT 1 FROM calibrations WHERE number=?').get(row.corrects);
+      if (link.length !== 1 || !prior) findings.push(issue(group, code, 'correction-link'));
+    }
+  }
+  const decisions = db.prepare("SELECT * FROM journal WHERE kind='attribution-decided' ORDER BY number")
+    .all().map(row => ({ ...row, details: JSON.parse(row.details) }));
+  for (const row of db.prepare('SELECT * FROM attributions').all()) {
+    const code = row.assignment + '/' + row.seq;
+    const packet = db.prepare('SELECT envelope FROM packets WHERE assignment=? AND seq=?')
+      .get(row.assignment, row.seq);
+    if (!packet) {
+      findings.push(issue('attribution', code, 'packet-missing'));
+      continue;
+    }
+    const value = JSON.parse(packet.envelope).value;
+    if (value.stamp !== row.raw_stamp || value.seq !== row.seq || value.assignment !== row.assignment) {
+      findings.push(issue('attribution', code, 'raw-binding'));
+    }
+    const events = decisions.filter(event => event.subject === row.assignment && event.details.seq === row.seq);
+    if (!events.length) {
+      findings.push(issue('attribution', code, 'decision-event'));
+    } else {
+      const projected = calibration.snapshotFromRecord(events.at(-1).details);
+      if (canonical(projected) !== canonical(calibration.rowSnapshot(row))) {
+        findings.push(issue('attribution', code, 'decision-projection'));
+      }
+    }
+    if (row.calib_number !== null) {
+      const calib = db.prepare('SELECT * FROM calibrations WHERE number=?').get(row.calib_number);
+      if (!calib) findings.push(issue('attribution', code, 'calibration-missing'));
+      else if (calib.offset !== row.offset || calib.bound !== row.bound ||
+               calib.starts !== row.calib_starts || calib.ends !== row.calib_ends) {
+        findings.push(issue('attribution', code, 'calibration-terms'));
+      }
+    }
+  }
+  const missing = db.prepare(`
+    SELECT p.assignment AS assignment, p.seq AS seq FROM packets p
+    LEFT JOIN attributions a ON a.assignment=p.assignment AND a.seq=p.seq
+    WHERE a.assignment IS NULL
+  `).all();
+  for (const row of missing) findings.push(issue('attribution', row.assignment + '/' + row.seq, 'missing'));
+  return findings;
+}
+
 function reports(db, events) {
   const result = [];
   for (const row of db.prepare('SELECT * FROM reports').all()) {
@@ -181,12 +280,13 @@ export function inspect(db, journal) {
       for (const row of db.prepare('SELECT * FROM lanes').all()) {
         findings.push(...stream(db, row, events.get(row.assignment) ?? []));
       }
-      findings.push(...anomalyEvidence(db, events), ...reports(db, events), ...reconstruction.compare(db,events), ...receipts.audit(db,events,journal));
+      findings.push(...anomalyEvidence(db, events), ...reports(db, events), ...calibrationEvidence(db),
+        ...reconstruction.compare(db,events), ...receipts.audit(db,events,journal));
     } catch {
       findings.push(issue('storage', 'internal', 'malformed'));
     }
   }
-  const counts = Object.fromEntries(['plots','sources','assignments','packets','observations','anomalies','reports','receipts']
+  const counts = Object.fromEntries(['plots','sources','assignments','packets','observations','anomalies','reports','receipts','calibrations','attributions']
     .map(table => [table, db.prepare('SELECT count(*) AS value FROM '+table).get().value]));
   return { ok: sqlite && references && chain.ok && !findings.length, sqlite, references, chain, findings: findings.slice(0,100), counts };
 }
